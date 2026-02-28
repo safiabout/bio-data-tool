@@ -1,0 +1,13 @@
+{
+  "metadata_columns_count": 6,
+  "measurement_start_col": null,
+  "delimiter": ",",
+  "decimal": ".",
+  "id_columns": [],
+  "class_regex": "[A-Za-z]+",
+  "numeric_threshold": 0.8,
+  "preview_max_columns": 200,
+  "llm_max_columns": 12,
+  "llm_max_rows": 12,
+  "llm_max_cell_chars": 80
+}
