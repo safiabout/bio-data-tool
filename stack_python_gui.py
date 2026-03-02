@@ -34,6 +34,14 @@ import_profile = {}
 profile_source_label = "built-in defaults"
 profile_init_warning = None
 
+plot_customization = {}
+plot_customization_history = []
+viz_change_log = []
+viz_request_text = None
+applied_changes_text = None
+apply_viz_button = None
+undo_viz_button = None
+
 APP_BG = "#eef3fa"
 PANEL_BG = "#ffffff"
 SECTION_BG = "#f7f9fc"
@@ -251,6 +259,17 @@ def initialize_import_profile():
     profile_init_warning = None
 
 
+def get_default_plot_customization():
+    return {
+        "title": "Lipid class composition",
+        "ylabel": "Average lipid abundance",
+        "xlabel": "All Samples",
+        "legend_title": "Lipid class",
+        "colormap": "tab20",
+        "color_overrides": {},
+    }
+
+
 def load_profile_file():
     global import_profile, profile_source_label
 
@@ -395,6 +414,29 @@ def build_schema_expansion_prompt(all_columns, sampled_schema, user_hint):
     )
 
 
+def build_viz_change_prompt(current_state, lipid_classes, user_request):
+    return (
+        "You are a visualization customization assistant for a lipid data chart.\n"
+        "Return only JSON containing the fields that should change. Return {} if nothing should change.\n\n"
+        "Changeable fields:\n"
+        "{\n"
+        '  "title": "chart title string",\n'
+        '  "ylabel": "y-axis label string",\n'
+        '  "xlabel": "x-axis tick label string",\n'
+        '  "legend_title": "legend header string",\n'
+        '  "colormap": "matplotlib colormap name (e.g. tab20, Set2, Paired, Pastel1, Dark2, viridis, plasma, coolwarm, RdYlBu, Blues, Greens)",\n'
+        '  "color_overrides": {"LipidClass": "#hexcolor or named color"}\n'
+        "}\n\n"
+        "Rules:\n"
+        "1. Only include fields that need to change.\n"
+        "2. For colormap, use valid matplotlib colormap names only.\n"
+        "3. Do not include explanations or markdown.\n\n"
+        f"Current plot state:\n{json.dumps(current_state, indent=2)}\n\n"
+        f"Lipid classes currently shown: {json.dumps(lipid_classes)}\n\n"
+        f"User request: {user_request}"
+    )
+
+
 def extract_json_object(text):
     raw_text = str(text).strip()
     try:
@@ -414,7 +456,7 @@ def get_gemini_api_key():
     return os.getenv("GOOGLE_API_KEY", "").strip()
 
 
-def call_gemini_schema(prompt_text):
+def call_gemini_schema(prompt_text, system_instruction="You are a data schema inference engine. Return strict JSON only."):
     api_key = get_gemini_api_key()
     if not api_key:
         raise RuntimeError(
@@ -435,11 +477,7 @@ def call_gemini_schema(prompt_text):
 
     payload = {
         "systemInstruction": {
-            "parts": [
-                {
-                    "text": "You are a data schema inference engine. Return strict JSON only.",
-                }
-            ]
+            "parts": [{"text": system_instruction}]
         },
         "contents": [
             {
@@ -1200,7 +1238,7 @@ def populate_lipid_checkboxes(lipids):
 
 
 def load_csv():
-    global dataset, measurement_columns, column_to_lipid_class
+    global dataset, measurement_columns, column_to_lipid_class, plot_customization, plot_customization_history
 
     file_path = filedialog.askopenfilename(title="Select CSV file", filetypes=[("CSV files", "*.csv")])
     if not file_path:
@@ -1283,13 +1321,25 @@ def load_csv():
     clear_lipid_checkboxes()
     populate_lipid_checkboxes(lipids)
 
+    plot_customization = {}
+    plot_customization_history.clear()
+    viz_change_log.clear()
+    _refresh_applied_changes_display()
+    if undo_viz_button is not None:
+        set_button_enabled(undo_viz_button, enabled=False, variant="secondary")
+    if apply_viz_button is not None:
+        set_button_enabled(apply_viz_button, enabled=False, variant="primary")
+
     set_button_enabled(plot_button, enabled=True, variant="primary")
     if schema_status_var is not None:
         schema_status_var.set(f"Schema: {schema_source} ({len(measurement_columns)} columns)")
 
 
 def plot_averages():
-    global dataset, bar_chart_frame
+    global dataset, bar_chart_frame, plot_customization
+
+    if not plot_customization:
+        plot_customization = get_default_plot_customization()
 
     if dataset is None:
         messagebox.showerror("Error", "Load a CSV first.")
@@ -1329,8 +1379,12 @@ def plot_averages():
     bottom = 0
     bars = []
 
-    cmap = plt.get_cmap("tab20")
+    try:
+        cmap = plt.get_cmap(plot_customization.get("colormap", "tab20"))
+    except Exception:
+        cmap = plt.get_cmap("tab20")
     colors = cmap(np.arange(len(selected_lipids)))
+    color_overrides = plot_customization.get("color_overrides", {})
 
     for lipid, color in zip(selected_lipids, colors):
         cols = lipid_groups.get(lipid, [])
@@ -1345,7 +1399,7 @@ def plot_averages():
             total_value,
             bottom=bottom,
             label=lipid,
-            color=color,
+            color=color_overrides.get(lipid, color),
             picker=50,
         )
 
@@ -1360,10 +1414,10 @@ def plot_averages():
         return
 
     ax.set_xticks([0])
-    ax.set_xticklabels(["All Samples"])
-    ax.set_ylabel("Average lipid abundance")
-    ax.set_title("Lipid class composition")
-    ax.legend(title="Lipid class", bbox_to_anchor=(1.05, 1), loc="upper left")
+    ax.set_xticklabels([plot_customization.get("xlabel", "All Samples")])
+    ax.set_ylabel(plot_customization.get("ylabel", "Average lipid abundance"))
+    ax.set_title(plot_customization.get("title", "Lipid class composition"))
+    ax.legend(title=plot_customization.get("legend_title", "Lipid class"), bbox_to_anchor=(1.05, 1), loc="upper left")
     fig.tight_layout(rect=[0, 0, 0.85, 1])
 
     for widget in bar_chart_frame.winfo_children():
@@ -1389,6 +1443,9 @@ def plot_averages():
     canvas_widget = canvas.get_tk_widget()
     canvas_widget.config(cursor="hand2")
     canvas_widget.pack(fill=tk.BOTH, expand=True)
+
+    if apply_viz_button is not None:
+        set_button_enabled(apply_viz_button, enabled=True, variant="primary")
 
 def show_heatmap(lipid_class, species_data):
     global pie_chart_container
@@ -1478,6 +1535,94 @@ def close_heatmap():
     pie_chart_container.pack_forget()
     for widget in pie_chart_container.winfo_children():
         widget.destroy()
+
+
+def _refresh_applied_changes_display():
+    if applied_changes_text is None:
+        return
+    applied_changes_text.configure(state=tk.NORMAL)
+    applied_changes_text.delete("1.0", tk.END)
+    for i, entry in enumerate(viz_change_log, 1):
+        applied_changes_text.insert(tk.END, f"{i}. {entry}\n")
+    applied_changes_text.configure(state=tk.DISABLED)
+    applied_changes_text.see(tk.END)
+
+
+def apply_viz_change():
+    global plot_customization, plot_customization_history
+
+    if dataset is None:
+        messagebox.showerror("No Plot", "Plot a chart first before requesting changes.")
+        return
+
+    request_text = viz_request_text.get("1.0", tk.END).strip()
+    if not request_text:
+        messagebox.showerror("Empty Request", "Describe the change you want to make.")
+        return
+
+    if not plot_customization:
+        plot_customization.update(get_default_plot_customization())
+
+    lipid_classes = sorted({column_to_lipid_class.get(col, "Unknown") for col in measurement_columns})
+    prompt = build_viz_change_prompt(plot_customization, lipid_classes, request_text)
+
+    try:
+        raw_response = call_gemini_schema(
+            prompt,
+            system_instruction="You are a chart customization assistant. Return strict JSON only. No markdown.",
+        )
+        changes = extract_json_object(raw_response)
+    except Exception as exc:
+        messagebox.showerror("LLM Error", f"Could not get visualization changes from Gemini.\n\n{exc}")
+        return
+
+    if not isinstance(changes, dict):
+        messagebox.showerror("LLM Error", "Gemini returned an unexpected response format.")
+        return
+
+    # Push deep copy of current state for undo
+    snapshot = dict(plot_customization)
+    snapshot["color_overrides"] = dict(plot_customization.get("color_overrides", {}))
+    plot_customization_history.append(snapshot)
+
+    # Merge string fields
+    for key in ("title", "ylabel", "xlabel", "legend_title", "colormap"):
+        if key in changes:
+            value = str(changes[key]).strip()
+            if value:
+                plot_customization[key] = value
+
+    # Merge color_overrides incrementally
+    if "color_overrides" in changes and isinstance(changes["color_overrides"], dict):
+        overrides = dict(plot_customization.get("color_overrides", {}))
+        for cls, color in changes["color_overrides"].items():
+            overrides[str(cls)] = str(color)
+        plot_customization["color_overrides"] = overrides
+
+    viz_change_log.append(request_text)
+    _refresh_applied_changes_display()
+
+    if undo_viz_button is not None:
+        set_button_enabled(undo_viz_button, enabled=True, variant="secondary")
+
+    plot_averages()
+
+
+def undo_viz_change():
+    global plot_customization
+
+    if not plot_customization_history:
+        return
+
+    plot_customization = plot_customization_history.pop()
+    if viz_change_log:
+        viz_change_log.pop()
+    _refresh_applied_changes_display()
+
+    if not plot_customization_history and undo_viz_button is not None:
+        set_button_enabled(undo_viz_button, enabled=False, variant="secondary")
+
+    plot_averages()
 
 
 initialize_import_profile()
@@ -1600,8 +1745,10 @@ lipid_section = tk.Frame(
     relief=tk.SOLID,
     highlightthickness=1,
     highlightbackground=BORDER_COLOR,
+    height=150,
 )
-lipid_section.pack(fill=tk.BOTH, expand=True, padx=14, pady=(0, 10))
+lipid_section.pack_propagate(False)
+lipid_section.pack(fill=tk.X, padx=14, pady=(0, 10))
 
 tk.Label(
     lipid_section,
@@ -1653,7 +1800,137 @@ plot_button = create_styled_button(
     variant="primary",
     state=tk.DISABLED,
 )
-plot_button.pack(fill=tk.X, padx=14, pady=(0, 14))
+plot_button.pack(fill=tk.X, padx=14, pady=(0, 8))
+
+viz_section = tk.Frame(
+    control_panel,
+    bg=SECTION_BG,
+    bd=1,
+    relief=tk.SOLID,
+    highlightthickness=1,
+    highlightbackground=BORDER_COLOR,
+)
+viz_section.pack(fill=tk.X, padx=14, pady=(0, 14))
+
+tk.Label(
+    viz_section,
+    text="Chart Editor",
+    font=FONT_SECTION,
+    fg="#4a9ede",
+    bg=SECTION_BG,
+    anchor="w",
+).pack(fill=tk.X, padx=12, pady=(10, 6))
+
+tk.Label(
+    viz_section,
+    text="Applied Changes:",
+    font=FONT_SMALL,
+    fg=TEXT_MUTED,
+    bg=SECTION_BG,
+    anchor="w",
+).pack(fill=tk.X, padx=12)
+
+applied_changes_text = tk.Text(viz_section, height=3, wrap=tk.WORD, font=FONT_SMALL, state=tk.DISABLED)
+applied_changes_text.configure(
+    bg="#f0f4f8",
+    fg=TEXT_MUTED,
+    relief=tk.FLAT,
+    bd=1,
+    padx=6,
+    pady=4,
+    highlightthickness=1,
+    highlightbackground=BORDER_COLOR,
+)
+applied_changes_text.pack(fill=tk.X, padx=12, pady=(2, 8))
+
+tk.Label(
+    viz_section,
+    text="Suggestions:",
+    font=FONT_SMALL,
+    fg=TEXT_MUTED,
+    bg=SECTION_BG,
+    anchor="w",
+).pack(fill=tk.X, padx=12)
+
+viz_suggestions_frame = tk.Frame(viz_section, bg=SECTION_BG)
+viz_suggestions_frame.pack(fill=tk.X, padx=12, pady=(2, 6))
+
+chip_canvas = tk.Canvas(viz_suggestions_frame, bg=SECTION_BG, highlightthickness=0, height=32)
+chip_scrollbar = tk.Scrollbar(viz_suggestions_frame, orient="horizontal", command=chip_canvas.xview)
+chip_frame = tk.Frame(chip_canvas, bg=SECTION_BG)
+
+chip_frame.bind("<Configure>", lambda e: chip_canvas.configure(scrollregion=chip_canvas.bbox("all")))
+chip_canvas.create_window((0, 0), window=chip_frame, anchor="nw")
+chip_canvas.configure(xscrollcommand=chip_scrollbar.set)
+
+chip_canvas.pack(side=tk.TOP, fill=tk.X)
+chip_scrollbar.pack(side=tk.TOP, fill=tk.X)
+
+
+def _suggest(text):
+    viz_request_text.delete("1.0", tk.END)
+    viz_request_text.insert("1.0", text)
+    viz_request_text.focus()
+    viz_request_text.mark_set(tk.INSERT, tk.END)
+
+
+def _chip_scroll(event):
+    chip_canvas.xview_scroll(int(-1 * (event.delta / 120)), "units")
+
+
+chip_canvas.bind("<Enter>", lambda e: chip_canvas.bind_all("<MouseWheel>", _chip_scroll))
+chip_canvas.bind("<Leave>", lambda e: chip_canvas.unbind_all("<MouseWheel>"))
+
+for _label, _text in [
+    ("Set Title", "Change the chart title to: "),
+    ("Color Palette", "Change the color palette to a "),
+    ("Set Y-axis", "Change the y-axis label to: "),
+    ("Set X-axis", "Change the x-axis label to: "),
+    ("Warm Colors", "Switch to a warm palette using reds, oranges, and yellows"),
+    ("Cool Colors", "Switch to a cool palette using blues, teals, and purples"),
+]:
+    tk.Button(
+        chip_frame,
+        text=_label,
+        command=lambda t=_text: _suggest(t),
+        font=FONT_SMALL,
+        bg="#e8edf4",
+        fg=TEXT_PRIMARY,
+        activebackground="#d8e4f0",
+        activeforeground=TEXT_PRIMARY,
+        relief=tk.FLAT,
+        bd=0,
+        padx=8,
+        pady=3,
+        cursor="hand2",
+    ).pack(side=tk.LEFT, padx=(0, 4))
+
+viz_request_text = tk.Text(viz_section, height=3, wrap=tk.WORD, font=FONT_BODY)
+style_text_widget(viz_request_text)
+viz_request_text.pack(fill=tk.X, padx=12, pady=(0, 8))
+
+viz_button_row = tk.Frame(viz_section, bg=SECTION_BG)
+viz_button_row.pack(fill=tk.X, padx=12, pady=(0, 10))
+
+apply_viz_button = create_styled_button(
+    viz_button_row,
+    text="Apply Change",
+    command=apply_viz_change,
+    width=14,
+    variant="primary",
+    state=tk.DISABLED,
+)
+apply_viz_button.pack(side=tk.LEFT)
+
+undo_viz_button = create_styled_button(
+    viz_button_row,
+    text="Undo",
+    command=undo_viz_change,
+    width=8,
+    variant="secondary",
+    state=tk.DISABLED,
+)
+undo_viz_button.pack(side=tk.LEFT, padx=(8, 0))
 
 plots_container = tk.Frame(main_container, bg=APP_BG)
 plots_container.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
